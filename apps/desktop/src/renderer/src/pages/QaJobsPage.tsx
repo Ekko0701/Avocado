@@ -101,7 +101,7 @@ export function QaJobsPage(props: { onOpenResults: (runId: string) => void }) {
                     {job.branch ? ` · ${job.branch}` : ""}
                   </small>
                   {job.events.length > 0 ? (
-                    <ul aria-label="마지막 기록" style={{ listStyle: "disc", paddingLeft: "1.2em", margin: 0 }}>
+                    <ul aria-label="마지막 기록" style={{ listStyle: "none", padding: 0, margin: 0 }}>
                       {splitLines(job.events.at(-1)?.message ?? "").map((line, i) => (
                         <li key={i}>
                           <small>{line}</small>
