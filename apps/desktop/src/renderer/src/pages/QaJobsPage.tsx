@@ -1,7 +1,7 @@
 import type { QaArtifactKind, QaJob, QaJobStage, QaVerification } from "@qa/shared";
 import { useCallback, useEffect, useState } from "react";
 import { QaWatchPanel } from "../components/QaWatchPanel";
-import { errorMessage, formatDateTime } from "../lib/errors";
+import { errorMessage, formatDateTime, splitLines } from "../lib/errors";
 
 const STAGES: { id: QaJobStage; label: string }[] = [
   { id: "received", label: "접수" },
@@ -41,6 +41,8 @@ export function QaJobsPage(props: { onOpenResults: (runId: string) => void }) {
   const [message, setMessage] = useState<string | null>(null);
   /** 다시 시도할 때 전할 답. 작업 id 별 */
   const [notes, setNotes] = useState<Record<string, string>>({});
+  /** 다시 시도 결과. 3초마다 목록을 다시 읽어도 지우지 않고, 누른 작업 바로 아래에 보여 준다 */
+  const [retried, setRetried] = useState<{ jobId: string; ok: boolean; text: string } | null>(null);
 
   const reload = useCallback(() => {
     window.qa.qajobs.list().then(
@@ -98,7 +100,15 @@ export function QaJobsPage(props: { onOpenResults: (runId: string) => void }) {
                     {formatDateTime(job.updatedAt)}
                     {job.branch ? ` · ${job.branch}` : ""}
                   </small>
-                  {job.events.length > 0 ? <small>{job.events.at(-1)?.message}</small> : null}
+                  {job.events.length > 0 ? (
+                    <ul aria-label="마지막 기록" style={{ listStyle: "disc", paddingLeft: "1.2em", margin: 0 }}>
+                      {splitLines(job.events.at(-1)?.message ?? "").map((line, i) => (
+                        <li key={i}>
+                          <small>{line}</small>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
                   {job.status === "stopped" || job.status === "failed" ? (
                     <div className="row">
                       <input
@@ -114,14 +124,19 @@ export function QaJobsPage(props: { onOpenResults: (runId: string) => void }) {
                         type="button"
                         onClick={() => {
                           window.qa.qajobs.retry({ jobId: job.id, note: notes[job.id]?.trim() || undefined }).then(
-                            () => setMessage(`${job.ticket}: Claude Code 를 다시 깨웠습니다. 새 작업으로 목록에 나타납니다.`),
-                            (e: unknown) => setMessage(errorMessage(e)),
+                            () => setRetried({ jobId: job.id, ok: true, text: "Claude Code 를 다시 깨웠습니다. 새 작업으로 목록에 나타납니다." }),
+                            (e: unknown) => setRetried({ jobId: job.id, ok: false, text: `다시 시도하지 못했습니다: ${errorMessage(e)}` }),
                           );
                         }}
                       >
                         다시 시도
                       </button>
                     </div>
+                  ) : null}
+                  {retried?.jobId === job.id ? (
+                    <p className={retried.ok ? "ok-text" : "error"} role="status">
+                      {retried.text}
+                    </p>
                   ) : null}
                   {job.runs.length > 0 ? (
                     <div className="row">

@@ -96,6 +96,13 @@ describe("다시 시도", () => {
     expect(retryPrompt(stopped, "1", app, settings)).toContain("저장소 폴더: /repo");
   });
 
+  it("거절한 이유를 로그에 남긴다", () => {
+    const lines: string[] = [];
+    const poller = new QaWatchPoller({ watch: { claim: () => ({ reason: "자동 처리가 꺼져 있다." }) }, jobs: { list: () => [stopped] }, dooray: { openTickets: () => Promise.resolve([]) }, wake: () => Promise.resolve(), log: (line) => lines.push(line) });
+    expect(() => poller.retry("j1")).toThrow("꺼져 있다");
+    expect(lines).toEqual(["다시 시도를 거절했다: 자동 처리가 꺼져 있다."]);
+  });
+
   it("끝난 작업, 주소 없는 작업, 설정에 없는 프로젝트, 꺼진 자동 처리는 이유를 알리고 깨우지 않는다", () => {
     expect(() => withJobs([{ ...stopped, status: "succeeded" } as QaJob]).poller.retry("j1")).toThrow("멈췄거나 실패한");
     expect(() => withJobs([{ ...stopped, url: null } as QaJob]).poller.retry("j1")).toThrow("티켓 주소");

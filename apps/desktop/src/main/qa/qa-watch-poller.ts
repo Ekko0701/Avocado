@@ -79,6 +79,16 @@ export class QaWatchPoller {
    * 깨운 실행이 끝나기를 기다리지 않는다. 할 수 없으면 이유를 던진다.
    */
   retry(jobId: string, note?: string): void {
+    try {
+      this.startRetry(jobId, note);
+    } catch (error) {
+      // 화면 안내는 놓치기 쉽다. 왜 깨우지 않았는지 로그에도 남긴다
+      this.options.log(`다시 시도를 거절했다: ${error instanceof Error ? error.message : String(error)}`);
+      throw error;
+    }
+  }
+
+  private startRetry(jobId: string, note?: string): void {
     const job = this.options.jobs.list().find((j) => j.id === jobId);
     if (!job) throw new Error("작업을 찾지 못했다");
     if (job.status !== "stopped" && job.status !== "failed") throw new Error("멈췄거나 실패한 작업만 다시 시도한다");
