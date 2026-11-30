@@ -397,6 +397,15 @@ void app.whenReady().then(() => {
     adb: join(androidHome, "platform-tools", "adb"),
     run: runCommand,
     redact: (text) => redactText(text, buildSecretSet(allSecrets())).text,
+    accounts: () => {
+      const byApp = new Map<string, string[]>();
+      for (const item of settings.listSecrets().items) {
+        const [kind, appName, key] = item.name.split(":");
+        if (!item.stored || kind !== "account" || !appName || !key || item.name === QA_WATCH_DOORAY_TOKEN_SECRET) continue;
+        byApp.set(appName, [...(byApp.get(appName) ?? []), key]);
+      }
+      return [...byApp].map(([appName, keys]) => ({ app: appName, keys }));
+    },
     judge: {
       captures: (runId) => {
         const execution = runs.get(runId).executions.at(-1);

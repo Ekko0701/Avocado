@@ -101,6 +101,7 @@ function setup(result: RunSummary["status"] = "passed", opts: { flaky?: boolean;
     run,
     redact: (text) => text.replaceAll("SECRET-VALUE", "***"),
     judge: opts.judge,
+    accounts: () => [{ app: "demo", keys: ["USER_ID", "USER_PW"] }, { app: "empty", keys: [] }],
     now: () => new Date(AT),
     newId: () => "job-1",
   });
@@ -250,6 +251,18 @@ describe("QA 수정 작업 도구", () => {
     const r = await call("qa_job_report", { jobId: "job-1", stage: "mr", message: "MR 을 올렸다", status: "succeeded", verification: "verified", mrUrl: "https://git.example.com/mr/1" });
     expect(r.isError).toBe(false);
     expect(service.list()[0]).toMatchObject({ status: "succeeded", verification: "verified", mrUrl: "https://git.example.com/mr/1" });
+  });
+
+  it("테스트 계정은 앱 이름과 키 이름만 알려 주고, 토큰이 든 앱 이름으로는 재생하지 않는다", async () => {
+    const { call, prepared, started } = setup("passed");
+    const accounts = await call("qa_job_accounts", {});
+    expect(accounts.text).toContain("app: demo · 키: ${USER_ID}, ${USER_PW}");
+    expect(accounts.text).not.toContain("empty");
+
+    await prepared();
+    const refused = await call("qa_job_run_flow", { jobId: "job-1", label: "check", deviceId: "R58M123", app: "qa-watch", flowYaml: FLOW });
+    expect(refused.isError).toBe(true);
+    expect(started).toHaveLength(0);
   });
 
   it("화면 판정을 다 내고 마지막 실행에 fail 이 없어야 verified 로 끝난다", async () => {

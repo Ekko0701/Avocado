@@ -1,5 +1,6 @@
 import { errorToMcpResult, toMcpResult, type McpToolDefinition, type McpToolResult } from "@qa/agent";
 import {
+  QA_WATCH_DOORAY_TOKEN_SECRET,
   AppIdSchema,
   QaArtifactKindSchema,
   QaJobRunLabelSchema,
@@ -49,6 +50,8 @@ export interface QaJobServiceOptions {
   run: CommandRunner;
   /** 로그를 파일에 쓰기 전에 비밀 값을 가린다 */
   redact: (text: string) => string;
+  /** 이 Mac 에 넣어 둔 테스트 계정 값의 앱 이름과 키 이름. 값은 주지 않는다 */
+  accounts?: () => { app: string; keys: string[] }[];
   /** 화면 판정(Claude 앱 방식). 없으면 판정 없이도 성공으로 끝낼 수 있다 */
   judge?: {
     /** 그 실행에서 판정할 캡처의 스텝 번호. 캡처가 없으면 빈 목록 */
@@ -92,6 +95,8 @@ const RunFlowSchema = z.strictObject({
   flowYaml: z.string().min(1).max(100_000).describe("Maestro 플로우 전체(appId 머리, ---, 명령 목록). appId 는 실제 패키지 이름이어야 한다"),
 });
 const EmptySchema = z.strictObject({});
+/** 이슈 트래커 토큰이 들어 있는 비밀의 앱 이름(account:<앱>:<키>) */
+const QA_WATCH_SECRET_APP = QA_WATCH_DOORAY_TOKEN_SECRET.split(":")[1] ?? "";
 const JudgeSchema = z.strictObject({ jobId: z.string().min(1) });
 
 function jsonSchema(schema: z.ZodType): McpToolDefinition["inputSchema"] {
@@ -124,6 +129,12 @@ const TOOLS: McpToolDefinition[] = [
     description:
       "Maestro 플로우를 기기에서 재생하고 끝날 때까지 기다린다. 결과로 통과 여부, 스텝별 상태, 캡처·녹화가 있는 폴더, 그동안의 앱 로그 파일을 받는다. before·after 는 spec 을 남긴 뒤에만 돌린다. 기기의 앱 데이터를 지우는 명령(clearState, clearKeychain)은 받지 않는다.",
     inputSchema: jsonSchema(RunFlowSchema),
+  },
+  {
+    name: "qa_job_accounts",
+    description:
+      "이 Mac 에 넣어 둔 테스트 계정 값의 앱 이름과 키 이름을 본다. 값은 보이지 않는다. 플로우에서 ${키} 로 쓰면 재생할 때 값이 들어가고, qa_job_run_flow 의 app 을 그 앱 이름으로 맞춰야 한다.",
+    inputSchema: jsonSchema(EmptySchema),
   },
   {
     name: "qa_job_judge",
@@ -170,6 +181,10 @@ export class QaJobService {
       if (name === "qa_job_devices") {
         EmptySchema.parse(args ?? {});
         return toMcpResult(await this.devices());
+      }
+      if (name === "qa_job_accounts") {
+        EmptySchema.parse(args ?? {});
+        return toMcpResult(this.accounts());
       }
       if (name === "qa_job_judge") return toMcpResult(this.judge(JudgeSchema.parse(args ?? {})));
       if (name === "qa_job_run_flow") return toMcpResult(await this.runFlow(RunFlowSchema.parse(args ?? {}), signal));
@@ -303,6 +318,15 @@ export class QaJobService {
     ].join("\n");
   }
 
+  private accounts(): string {
+    const list = (this.options.accounts?.() ?? []).filter((a) => a.keys.length > 0);
+    if (list.length === 0) return "넣어 둔 테스트 계정 값이 없다. 로그인이나 계정 정보 입력이 필요한 재현은 하지 않고 멈춘다.";
+    return [
+      ...list.map((a) => `- app: ${a.app} · 키: ${a.keys.map((k) => `\${${k}}`).join(", ")}`),
+      "값은 재생할 때 Avocado 가 넣는다. 값을 읽거나 추측하려 하지 않고, 플로우 밖(adb 입력 등)에서 계정 값을 넣지 않는다.",
+    ].join("\n");
+  }
+
   private async devices(): Promise<string> {
     const usable = (await this.options.devices.list()).devices.filter((d) => d.state === "booted");
     if (usable.length === 0) return "지금 쓸 수 있는 기기가 없다. 실기기를 USB 로 연결하거나 Avocado 기기 화면에서 준비한다.";
@@ -349,6 +373,8 @@ export class QaJobService {
   private async runFlow(input: z.infer<typeof RunFlowSchema>, signal?: AbortSignal): Promise<string> {
     const job = this.job(input.jobId);
     if (DESTRUCTIVE.test(input.flowYaml)) throw new QaJobError("기기의 앱 데이터를 지우는 명령(clearState, clearKeychain)이 있어 실행하지 않았다. 빼고 다시 보낸다");
+    // 이 이름으로는 이슈 트래커 토큰이 저장돼 있다. 플로우에 딸려 들어가면 기기 화면에 입력될 수 있다
+    if (input.app === QA_WATCH_SECRET_APP) throw new QaJobError(`app 이름 ${QA_WATCH_SECRET_APP} 는 쓸 수 없다. 고칠 앱의 이름을 넣는다`);
     if (input.label !== "check") {
       const missing = this.missingArtifacts(job, ["spec"]);
       if (missing.length > 0) throw new QaJobError(`수정 전·후 실행은 기대값을 확정한 뒤에 돌린다. 먼저 남긴다: ${missing.join(", ")}`);
@@ -411,6 +437,7 @@ export class QaJobService {
       }
     }
     lines.push("통과 표시만으로 판정하지 않는다. 캡처를 읽어 확정한 기대값과 대조한다.");
-    return lines.join("\n");
+    // 스텝 설명이나 실패 이유에 계정 값이 풀려 들어갔을 수 있다
+    return this.options.redact(lines.join("\n"));
   }
 }
