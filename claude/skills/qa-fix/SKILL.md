@@ -180,6 +180,8 @@ dooray_project_get_post_comments(project_id={project.id}, post_id={업무 ID})
 
 Avocado MCP가 있으면 `qa_job_start(ticket="{project.code}/{업무번호}", title, url)`로 작업을 알리고 `jobId`를 기억한다.
 
+- `url`은 빼지 않는다. 링크를 받지 않은 실행(Avocado가 깨운 실행)도 티켓 주소를 넣는다. 사람이 Avocado에서 "다시 시도"를 누를 때 이 주소로 티켓을 찾는다.
+
 ### 3. 기대값 확정
 
 고치기 전에 "무엇이 정상인지"를 글로 확정한다. 수정 후 확인도 이 글을 기준으로 한다.

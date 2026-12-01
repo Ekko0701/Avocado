@@ -78,9 +78,9 @@ export class QaWatchPoller {
    * 멈췄거나 실패한 작업의 티켓으로 Claude Code 를 다시 깨운다. 사람이 누른 것이라 요일·시간대·확인 간격은 보지 않는다.
    * 깨운 실행이 끝나기를 기다리지 않는다. 할 수 없으면 이유를 던진다.
    */
-  retry(jobId: string, note?: string): void {
+  async retry(jobId: string, note?: string): Promise<void> {
     try {
-      this.startRetry(jobId, note);
+      await this.startRetry(jobId, note);
     } catch (error) {
       // 화면 안내는 놓치기 쉽다. 왜 깨우지 않았는지 로그에도 남긴다
       this.options.log(`다시 시도를 거절했다: ${error instanceof Error ? error.message : String(error)}`);
@@ -88,19 +88,29 @@ export class QaWatchPoller {
     }
   }
 
-  private startRetry(jobId: string, note?: string): void {
-    const job = this.options.jobs.list().find((j) => j.id === jobId);
+  private async startRetry(jobId: string, note?: string): Promise<void> {
+    const jobs = this.options.jobs.list();
+    const job = jobs.find((j) => j.id === jobId);
     if (!job) throw new Error("작업을 찾지 못했다");
     if (job.status !== "stopped" && job.status !== "failed") throw new Error("멈췄거나 실패한 작업만 다시 시도한다");
     if (this.busy) throw new Error("지금 다른 확인이나 실행이 돌고 있다. 끝난 뒤 다시 누른다");
-    const postId = /(\d+)\/?$/.exec(job.url ?? "")?.[1];
-    if (!postId) throw new Error("티켓 주소가 없어 다시 시도할 수 없다. Claude Code 에서 티켓 링크로 /qa-fix 를 실행한다");
     const claim = this.options.watch.claim(true);
     if ("reason" in claim) throw new Error(claim.reason);
     const project = job.ticket.slice(0, job.ticket.lastIndexOf("/"));
     const app = claim.settings.apps.find((a) => a.enabled && a.project === project);
     if (!app) throw new Error(`자동 처리 설정에 프로젝트 "${project}" 의 켜진 감시 항목이 없다`);
     this.busy = true;
+    let postId: string | undefined;
+    try {
+      postId = await this.postIdOf(job, jobs, app);
+    } catch (error) {
+      this.busy = false;
+      throw error;
+    }
+    if (!postId) {
+      this.busy = false;
+      throw new Error("이슈 트래커에서 이 티켓을 찾지 못했다(닫혔거나 담당자가 바뀌었을 수 있다). Claude Code 에서 티켓 링크로 /qa-fix 를 실행한다");
+    }
     this.options.log(`다시 시도 ${job.ticket}: Claude Code 를 깨운다`);
     void this.options
       .wake(retryPrompt(job, postId, app, claim.settings, note?.trim() || undefined), app, claim.settings)
@@ -109,6 +119,22 @@ export class QaWatchPoller {
         this.busy = false;
         this.options.log(`Claude Code 실행이 끝났다: ${job.ticket}`);
       });
+  }
+
+  /**
+   * 티켓의 업무 ID. 깨운 실행이 작업을 시작하며 티켓 주소를 빼먹는 일이 있어,
+   * 같은 티켓의 다른 작업 주소를 보고 그래도 없으면 이슈 트래커에서 열린 티켓을 다시 찾는다.
+   */
+  private async postIdOf(job: QaJob, jobs: QaJob[], app: QaWatchApp): Promise<string | undefined> {
+    const sameTicket = [job, ...jobs.filter((j) => j.ticket === job.ticket && j.id !== job.id)];
+    for (const candidate of sameTicket) {
+      const fromUrl = /(\d+)\/?$/.exec(candidate.url ?? "")?.[1];
+      if (fromUrl) {
+        return fromUrl;
+      }
+    }
+    const open = await this.options.dooray.openTickets(app);
+    return open.find((t) => t.ticket === job.ticket)?.postId;
   }
 }
 

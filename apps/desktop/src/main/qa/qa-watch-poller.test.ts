@@ -78,15 +78,15 @@ describe("QaWatchPoller", () => {
 
 describe("다시 시도", () => {
   const stopped = { id: "j1", ticket: "앱-QA/7", status: "stopped", url: "https://tracker.example.com/project/tasks/4470001", branch: "qa/fix/7", events: [{ at: "", stage: "analysis", message: "기대값이 자료마다 다르다" }] } as unknown as QaJob;
-  const withJobs = (jobs: QaJob[], claim?: () => { reason: string } | { settings: QaWatchSettings }) => {
+  const withJobs = (jobs: QaJob[], claim?: () => { reason: string } | { settings: QaWatchSettings }, open: { ticket: string; postId: string }[] = []) => {
     const woken: string[] = [];
-    const poller = new QaWatchPoller({ watch: { claim: claim ?? (() => ({ settings })) }, jobs: { list: () => jobs }, dooray: { openTickets: () => Promise.resolve([]) }, wake: (prompt) => (woken.push(prompt), Promise.resolve()), log: () => undefined });
+    const poller = new QaWatchPoller({ watch: { claim: claim ?? (() => ({ settings })) }, jobs: { list: () => jobs }, dooray: { openTickets: () => Promise.resolve(open) }, wake: (prompt) => (woken.push(prompt), Promise.resolve()), log: () => undefined });
     return { poller, woken };
   };
 
-  it("멈춘 작업의 티켓과 업무 ID, 앞선 브랜치와 기록으로 깨운다", () => {
+  it("멈춘 작업의 티켓과 업무 ID, 앞선 브랜치와 기록으로 깨운다", async () => {
     const t = withJobs([stopped]);
-    t.poller.retry("j1", " 재생해도 된다 ");
+    await t.poller.retry("j1", " 재생해도 된다 ");
     expect(t.woken).toHaveLength(1);
     expect(t.woken[0]).toContain("적은 답(이 실행에서 따른다): 재생해도 된다");
     expect(t.woken[0]).toContain("다시 시도를 눌렀다");
@@ -96,19 +96,31 @@ describe("다시 시도", () => {
     expect(retryPrompt(stopped, "1", app, settings)).toContain("저장소 폴더: /repo");
   });
 
-  it("거절한 이유를 로그에 남긴다", () => {
+  it("티켓 주소가 없으면 같은 티켓의 다른 작업 주소를, 그래도 없으면 이슈 트래커의 열린 티켓에서 업무 ID 를 찾는다", async () => {
+    const noUrl = { ...stopped, url: null } as QaJob;
+    const fromSibling = withJobs([noUrl, { ...stopped, id: "j0", status: "succeeded" } as QaJob]);
+    await fromSibling.poller.retry("j1");
+    expect(fromSibling.woken[0]).toContain("업무 ID 4470001");
+
+    const fromTracker = withJobs([noUrl], undefined, [{ ticket: "앱-QA/7", postId: "999" }]);
+    await fromTracker.poller.retry("j1");
+    expect(fromTracker.woken[0]).toContain("업무 ID 999");
+
+    await expect(withJobs([noUrl]).poller.retry("j1")).rejects.toThrow("찾지 못했다");
+  });
+
+  it("거절한 이유를 로그에 남긴다", async () => {
     const lines: string[] = [];
     const poller = new QaWatchPoller({ watch: { claim: () => ({ reason: "자동 처리가 꺼져 있다." }) }, jobs: { list: () => [stopped] }, dooray: { openTickets: () => Promise.resolve([]) }, wake: () => Promise.resolve(), log: (line) => lines.push(line) });
-    expect(() => poller.retry("j1")).toThrow("꺼져 있다");
+    await expect(poller.retry("j1")).rejects.toThrow("꺼져 있다");
     expect(lines).toEqual(["다시 시도를 거절했다: 자동 처리가 꺼져 있다."]);
   });
 
-  it("끝난 작업, 주소 없는 작업, 설정에 없는 프로젝트, 꺼진 자동 처리는 이유를 알리고 깨우지 않는다", () => {
-    expect(() => withJobs([{ ...stopped, status: "succeeded" } as QaJob]).poller.retry("j1")).toThrow("멈췄거나 실패한");
-    expect(() => withJobs([{ ...stopped, url: null } as QaJob]).poller.retry("j1")).toThrow("티켓 주소");
-    expect(() => withJobs([{ ...stopped, ticket: "다른-QA/7" } as QaJob]).poller.retry("j1")).toThrow("감시 항목이 없다");
-    expect(() => withJobs([stopped], () => ({ reason: "자동 처리가 꺼져 있다." })).poller.retry("j1")).toThrow("꺼져 있다");
-    expect(() => withJobs([]).poller.retry("j1")).toThrow("찾지 못했다");
+  it("끝난 작업, 설정에 없는 프로젝트, 꺼진 자동 처리, 없는 작업은 이유를 알리고 깨우지 않는다", async () => {
+    await expect(withJobs([{ ...stopped, status: "succeeded" } as QaJob]).poller.retry("j1")).rejects.toThrow("멈췄거나 실패한");
+    await expect(withJobs([{ ...stopped, ticket: "다른-QA/7" } as QaJob]).poller.retry("j1")).rejects.toThrow("감시 항목이 없다");
+    await expect(withJobs([stopped], () => ({ reason: "자동 처리가 꺼져 있다." })).poller.retry("j1")).rejects.toThrow("꺼져 있다");
+    await expect(withJobs([]).poller.retry("j1")).rejects.toThrow("찾지 못했다");
   });
 });
 
