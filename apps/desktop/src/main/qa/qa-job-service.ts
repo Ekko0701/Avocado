@@ -34,7 +34,7 @@ export interface QaJobServiceOptions {
   store: QaJobStore;
   devices: { list(): Promise<{ devices: Device[] }> };
   runs: {
-    start(input: StartRunInput): Promise<RunSummary>;
+    start(input: StartRunInput, options?: { retries?: number }): Promise<RunSummary>;
     wait(runId: string): Promise<void>;
     cancel(runId: string): RunSummary;
     get(runId: string): RunDetail;
@@ -388,7 +388,9 @@ export class QaJobService {
     const serial = device?.platform === "android" ? device.serial : null;
     const since = serial ? await this.deviceTime(serial) : null;
 
-    const started = await this.options.runs.start({ app: input.app, flowPath, deviceId: input.deviceId, buildId: null });
+    // 수정 전 실행은 기대값 확인에서 실패하는 것이 재현이다. 다시 돌려도 같은 실패라 시간만 든다
+    const retries = input.label === "before" ? 0 : undefined;
+    const started = await this.options.runs.start({ app: input.app, flowPath, deviceId: input.deviceId, buildId: null }, { retries });
     const at = this.now().toISOString();
     this.options.store.put({
       ...this.job(job.id),

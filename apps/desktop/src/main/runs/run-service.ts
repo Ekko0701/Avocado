@@ -183,10 +183,11 @@ export class RunService {
    * options 는 main 안에서만 쓴다(렌더러 IPC 는 넘기지 못한다).
    * - appId: 빌드 없이 ${APP_ID} 플로우를 재생할 때 넣을 앱 id(플로우 만들기 재생)
    * - envKeys: 넘길 계정 값을 이 키로만 줄인다(TC 계정 역할)
+   * - retries: 실패했을 때 다시 돌릴 횟수. 없으면 서비스 기본값
    * - trigger: run.trigger 기록
    * - skipInstall: 빌드를 기록·검사하지만 이미 설치했으므로 다시 설치하지 않는다(차례 실행의 두 번째부터)
    */
-  async start(input: StartRunInput, options: { appId?: string; envKeys?: readonly string[]; trigger?: "manual" | "author" | "mcp"; skipInstall?: boolean } = {}): Promise<RunSummary> {
+  async start(input: StartRunInput, options: { appId?: string; envKeys?: readonly string[]; trigger?: "manual" | "author" | "mcp"; skipInstall?: boolean; retries?: number } = {}): Promise<RunSummary> {
     const flowPath = this.assertFlowAllowed(input.flowPath);
     const flow = readFlowInfo(flowPath);
     const device = (await this.options.devices.list()).devices.find((d) => d.id === input.deviceId);
@@ -245,7 +246,7 @@ export class RunService {
     const appId = build?.appId ?? options.appId ?? null;
     // iOS 실기기에는 빌드를 설치하지 않는다. 이미 설치된 앱(TestFlight·App Store·Xcode)을 번들 ID 로 띄운다(ADR 0034)
     const skipInstall = onIosDevice || (options.skipInstall ?? false);
-    const done = this.execute(runId, { flow, device, build, skipInstall, appId, envKeys: options.envKeys ?? null, summary, maestro: maestro ?? "", javaHome: javaHome ?? "", signal: abort.signal }).finally(() => {
+    const done = this.execute(runId, { flow, device, build, skipInstall, appId, envKeys: options.envKeys ?? null, retries: options.retries ?? null, summary, maestro: maestro ?? "", javaHome: javaHome ?? "", signal: abort.signal }).finally(() => {
       this.busyDevices.delete(deviceKey);
       this.active.delete(runId);
       this.options.onFinished?.(runId);
@@ -398,6 +399,7 @@ export class RunService {
       skipInstall: boolean;
       appId: string | null;
       envKeys: readonly string[] | null;
+      retries: number | null;
       summary: StoredSummary;
       maestro: string;
       javaHome: string;
@@ -416,7 +418,7 @@ export class RunService {
       const all = this.options.accountSecrets(summary.app);
       const secrets = ctx.envKeys ? Object.fromEntries(Object.entries(all).filter(([k]) => ctx.envKeys?.includes(k))) : all;
       const results: { executionId: string; result: AttemptResult }[] = [];
-      const retries = this.options.retries ?? 1;
+      const retries = ctx.retries ?? this.options.retries ?? 1;
       for (let attempt = 1; attempt <= 1 + retries; attempt += 1) {
         const executionId = this.newId();
         const result = await this.runAttempt(runId, executionId, attempt, ctx, secrets);

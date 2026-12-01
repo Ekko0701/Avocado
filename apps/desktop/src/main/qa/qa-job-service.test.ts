@@ -48,6 +48,7 @@ const VERDICT = "## 판정\n- 수정 후 캡처에서 수강 강좌 목록이 �
 
 function setup(result: RunSummary["status"] = "passed", opts: { flaky?: boolean; crash?: boolean; judge?: NonNullable<ConstructorParameters<typeof QaJobService>[0]["judge"]> } = {}) {
   const started: StartRunInput[] = [];
+  const startedRetries: (number | undefined)[] = [];
   const adbCalls: string[] = [];
   const run: CommandRunner = async (_file, args) => {
     const cmd = args.join(" ");
@@ -64,7 +65,8 @@ function setup(result: RunSummary["status"] = "passed", opts: { flaky?: boolean;
     store: new QaJobStore(join(dir, "jobs.json")),
     devices: { list: async () => ({ devices: [TABLET, { ...TABLET, id: "qa_pixel", kind: "emulator", name: "qa_pixel", state: "shutdown", serial: null }] }) },
     runs: {
-      start: async (input) => {
+      start: async (input, runOptions) => {
+        startedRetries.push(runOptions?.retries);
         started.push(input);
         last = input;
         return summary(input, "queued");
@@ -116,7 +118,7 @@ function setup(result: RunSummary["status"] = "passed", opts: { flaky?: boolean;
     await call("qa_job_save_artifact", { jobId: "job-1", kind: "spec", content: SPEC });
     await call("qa_job_save_artifact", { jobId: "job-1", kind: "analysis", content: ANALYSIS });
   };
-  return { service, call, started, canceled, adbCalls, prepared };
+  return { service, call, started, startedRetries, canceled, adbCalls, prepared };
 }
 
 describe("QA 수정 작업 도구", () => {
@@ -251,6 +253,14 @@ describe("QA 수정 작업 도구", () => {
     const r = await call("qa_job_report", { jobId: "job-1", stage: "mr", message: "MR 을 올렸다", status: "succeeded", verification: "verified", mrUrl: "https://git.example.com/mr/1" });
     expect(r.isError).toBe(false);
     expect(service.list()[0]).toMatchObject({ status: "succeeded", verification: "verified", mrUrl: "https://git.example.com/mr/1" });
+  });
+
+  it("수정 전 실행은 실패해도 다시 돌리지 않고, 수정 후 실행은 기본 재시도를 쓴다", async () => {
+    const { call, prepared, startedRetries } = setup("failed");
+    await prepared();
+    await call("qa_job_run_flow", { jobId: "job-1", label: "before", deviceId: "R58M123", app: "demo", flowYaml: FLOW });
+    await call("qa_job_run_flow", { jobId: "job-1", label: "after", deviceId: "R58M123", app: "demo", flowYaml: FLOW });
+    expect(startedRetries).toEqual([0, undefined]);
   });
 
   it("테스트 계정은 앱 이름과 키 이름만 알려 주고, 토큰이 든 앱 이름으로는 재생하지 않는다", async () => {
