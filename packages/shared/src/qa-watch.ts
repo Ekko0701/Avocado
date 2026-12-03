@@ -50,6 +50,11 @@ export const QaWatchSettingsSchema = z
     /** 깨운 Claude Code 에 넘길 권한 모드. 없으면 넘기지 않아 사용자의 Claude Code 설정을 그대로 따른다 */
     claudePermissionMode: QaWatchPermissionModeSchema.optional(),
     apps: z.array(QaWatchAppSchema).max(20),
+    /**
+     * 감시 항목에서 빠진 예전 프로젝트 이름. 이슈 트래커에서 이름이 바뀌어 항목을 다시 고르면,
+     * 예전 이름으로 다룬 티켓을 새 티켓으로 보지 않으려고 앱이 적는다(화면은 이 칸을 다루지 않는다)
+     */
+    previousProjects: z.array(z.string().min(1).max(120)).max(50).optional(),
   })
   .refine((v) => v.startHour < v.endHour, { message: "시작 시각이 끝 시각보다 앞이어야 한다" });
 export type QaWatchSettings = z.infer<typeof QaWatchSettingsSchema>;

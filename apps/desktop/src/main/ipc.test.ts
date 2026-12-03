@@ -251,6 +251,9 @@ const handlers: IpcHandlers = {
   "qajobs:retry": () => {
     throw new Error("not used");
   },
+  "qajobs:cancel": () => {
+    throw new Error("not used");
+  },
   "qawatch:get": () => {
     throw new Error("not used");
   },

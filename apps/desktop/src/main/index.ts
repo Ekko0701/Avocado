@@ -426,9 +426,9 @@ void app.whenReady().then(() => {
     watch: qaWatch,
     jobs: qaJobStore,
     dooray: qaDooray,
-    wake: (prompt, watchApp, watchSettings) => {
+    wake: (prompt, watchApp, watchSettings, signal) => {
       new Notification({ title: "Avocado", body: "Claude Code 가 QA 티켓 처리를 시작한다" }).show();
-      return wakeClaude(prompt, watchApp.repoPath, watchSettings.claudePermissionMode, join(app.getPath("userData"), "qa-jobs", "logs", `wake-${Date.now()}.log`));
+      return wakeClaude(prompt, watchApp.repoPath, watchSettings.claudePermissionMode, join(app.getPath("userData"), "qa-jobs", "logs", `wake-${Date.now()}.log`), signal);
     },
     log: (line) => {
       mkdirSync(logDir, { recursive: true });
@@ -549,7 +549,14 @@ void app.whenReady().then(() => {
       const token = findClaudeDoorayToken(join(app.getPath("home"), ".claude.json"));
       if (token) settings.setSecret(QA_WATCH_DOORAY_TOKEN_SECRET, token);
       return token !== null;
-    }, retryQaJob: (jobId, note) => qaWatchPoller.retry(jobId, note), pickFolder: () => pick({ title: "고칠 앱의 저장소 폴더 선택", properties: ["openDirectory"] }) }),
+    }, retryQaJob: (jobId, note) => qaWatchPoller.retry(jobId, note), cancelQaJob: () => {
+      const ticket = qaWatchPoller.cancel();
+      // 끊긴 실행은 끝을 알리지 못한다. 진행 중으로 남으면 다음 확인을 막으므로 여기서 멈춤으로 적는다
+      const at = new Date().toISOString();
+      for (const job of qaJobStore.list().filter((j) => j.status === "running")) {
+        qaJobStore.put({ ...job, status: "stopped", events: [...job.events, { at, stage: job.stage, message: `사람이 Avocado 에서 실행을 취소했다(${ticket}).` }], updatedAt: at });
+      }
+    }, pickFolder: () => pick({ title: "고칠 앱의 저장소 폴더 선택", properties: ["openDirectory"] }) }),
     isAllowed,
   );
   createMainWindow();

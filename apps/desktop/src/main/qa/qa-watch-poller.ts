@@ -10,7 +10,8 @@ export interface QaWatchPollerOptions {
   jobs: { list(): QaJob[] };
   dooray: { openTickets(app: QaWatchApp): Promise<QaDoorayTicket[]> };
   /** Claude Code 를 깨워 한 건을 맡긴다. 그 실행이 끝나면 풀린다 */
-  wake: (prompt: string, app: QaWatchApp, settings: QaWatchSettings) => Promise<void>;
+  /** Claude Code 를 깨워 한 건을 맡긴다. signal 이 끊기면 그 실행을 멈춘다 */
+  wake: (prompt: string, app: QaWatchApp, settings: QaWatchSettings, signal: AbortSignal) => Promise<void>;
   log: (line: string) => void;
 }
 
@@ -46,6 +47,8 @@ export function retryPrompt(job: QaJob, postId: string, app: QaWatchApp, setting
  */
 export class QaWatchPoller {
   private busy = false;
+  /** 지금 깨워 둔 실행. 사람이 취소하면 끊는다 */
+  private running: { ticket: string; abort: AbortController } | null = null;
   // ponytail: 깨웠는데 작업 기록을 남기지 못한 티켓은 앱을 다시 켜면 한 번 더 깨운다. 문제가 되면 파일에 적는다
   private readonly woken = new Set<string>();
 
@@ -57,14 +60,13 @@ export class QaWatchPoller {
     try {
       const claim = this.options.watch.claim();
       if ("reason" in claim) return;
-      const handled = new Set(this.options.jobs.list().map((j) => j.ticket));
+      const jobs = this.options.jobs.list();
       for (const app of claim.settings.apps.filter((a) => a.enabled)) {
-        const ticket = (await this.options.dooray.openTickets(app)).find((t) => !handled.has(t.ticket) && !this.woken.has(t.ticket));
+        const ticket = (await this.options.dooray.openTickets(app)).find((t) => !isHandled(t, [app.project, ...(claim.settings.previousProjects ?? [])], jobs) && !this.woken.has(t.postId));
         if (!ticket) continue;
-        this.woken.add(ticket.ticket);
+        this.woken.add(ticket.postId);
         this.options.log(`새 티켓 ${ticket.ticket}: Claude Code 를 깨운다`);
-        await this.options.wake(wakePrompt(ticket, app, claim.settings), app, claim.settings);
-        this.options.log(`Claude Code 실행이 끝났다: ${ticket.ticket}`);
+        await this.runWake(ticket.ticket, (signal) => this.options.wake(wakePrompt(ticket, app, claim.settings), app, claim.settings, signal));
         return;
       }
     } catch (error) {
@@ -112,13 +114,38 @@ export class QaWatchPoller {
       throw new Error("이슈 트래커에서 이 티켓을 찾지 못했다(닫혔거나 담당자가 바뀌었을 수 있다). Claude Code 에서 티켓 링크로 /qa-fix 를 실행한다");
     }
     this.options.log(`다시 시도 ${job.ticket}: Claude Code 를 깨운다`);
-    void this.options
-      .wake(retryPrompt(job, postId, app, claim.settings, note?.trim() || undefined), app, claim.settings)
+    void this.runWake(job.ticket, (signal) => this.options.wake(retryPrompt(job, postId, app, claim.settings, note?.trim() || undefined), app, claim.settings, signal))
       .catch((error: unknown) => this.options.log(`다시 시도에 실패했다: ${error instanceof Error ? error.message : String(error)}`))
       .finally(() => {
         this.busy = false;
-        this.options.log(`Claude Code 실행이 끝났다: ${job.ticket}`);
       });
+  }
+
+  /** 지금 깨워 둔 실행의 티켓. 없으면 null */
+  runningTicket(): string | null {
+    return this.running?.ticket ?? null;
+  }
+
+  /** 사람이 누른 취소. 깨워 둔 실행을 끊는다. 끊을 실행이 없으면 이유를 던진다 */
+  cancel(): string {
+    const current = this.running;
+    if (!current) {
+      throw new Error("지금 돌고 있는 Claude Code 실행이 없다");
+    }
+    this.options.log(`사람이 취소했다: ${current.ticket}`);
+    current.abort.abort();
+    return current.ticket;
+  }
+
+  private async runWake(ticket: string, wake: (signal: AbortSignal) => Promise<void>): Promise<void> {
+    const abort = new AbortController();
+    this.running = { ticket, abort };
+    try {
+      await wake(abort.signal);
+    } finally {
+      this.running = null;
+      this.options.log(`Claude Code 실행이 끝났다: ${ticket}`);
+    }
   }
 
   /**
@@ -138,6 +165,19 @@ export class QaWatchPoller {
   }
 }
 
+/**
+ * 이미 다룬 티켓인가. 이슈 트래커의 프로젝트 이름이 바뀌면 같은 티켓도 표기(코드/번호)가 달라지므로,
+ * 표기 말고 업무 ID(작업의 티켓 주소)와, 지금·예전 프로젝트 이름(projects)의 표기로도 본다.
+ */
+export function isHandled(ticket: { ticket: string; postId: string }, projects: string[], jobs: QaJob[]): boolean {
+  const number = ticket.ticket.slice(ticket.ticket.lastIndexOf("/") + 1);
+  const sameTicket = new Set([ticket.ticket, ...projects.map((name) => `${name}/${number}`)]);
+  return jobs.some((j) => {
+    const postId = /(\d+)\/?$/.exec(j.url ?? "")?.[1];
+    return sameTicket.has(j.ticket) || postId === ticket.postId;
+  });
+}
+
 /** 이보다 오래 도는 실행은 멈춘 것으로 보고 끝낸다 */
 const WAKE_TIMEOUT_MS = 2 * 60 * 60_000;
 
@@ -146,16 +186,29 @@ const WAKE_TIMEOUT_MS = 2 * 60 * 60_000;
  * 로그인 셸을 거친다: Finder 로 연 앱에는 사용자 PATH 가 없는데, Claude Code 가 쓰는 git·빌드 도구는 사용자 환경에 있다.
  * 지시문은 셸 문자열에 넣지 않고 인자로 넘긴다.
  */
-export function wakeClaude(prompt: string, cwd: string, permissionMode: string | undefined, logFile: string): Promise<void> {
+export function wakeClaude(prompt: string, cwd: string, permissionMode: string | undefined, logFile: string, signal?: AbortSignal): Promise<void> {
   mkdirSync(dirname(logFile), { recursive: true, mode: 0o700 });
   const fd = openSync(logFile, "a", 0o600);
   return new Promise((resolve) => {
     const args = ["-p", prompt, ...(permissionMode ? ["--permission-mode", permissionMode] : [])];
-    const child = spawn("/bin/zsh", ["-lic", 'exec claude "$@"', "zsh", ...args], { cwd, stdio: ["ignore", fd, fd] });
+    // 자기 프로세스 묶음으로 띄워, 멈출 때 Claude Code 가 띄운 빌드·adb 도 함께 끝낸다
+    const child = spawn("/bin/zsh", ["-lic", 'exec claude "$@"', "zsh", ...args], { cwd, stdio: ["ignore", fd, fd], detached: true });
     closeSync(fd);
-    const timer = setTimeout(() => child.kill(), WAKE_TIMEOUT_MS);
+    const stop = () => {
+      if (child.pid === undefined) {
+        return;
+      }
+      try {
+        process.kill(-child.pid, "SIGTERM");
+      } catch {
+        // 이미 끝났다
+      }
+    };
+    const timer = setTimeout(stop, WAKE_TIMEOUT_MS);
+    signal?.addEventListener("abort", stop, { once: true });
     const done = () => {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
       resolve();
     };
     child.once("error", done);

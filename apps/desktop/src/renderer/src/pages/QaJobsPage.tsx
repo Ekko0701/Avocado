@@ -109,6 +109,22 @@ export function QaJobsPage(props: { onOpenResults: (runId: string) => void }) {
                       ))}
                     </ul>
                   ) : null}
+                  {job.status === "running" ? (
+                    <div className="row">
+                      <button
+                        type="button"
+                        className="secondary"
+                        onClick={() => {
+                          window.qa.qajobs.cancel().then(
+                            () => setMessage(`${job.ticket}: Claude Code 실행을 취소했습니다.`),
+                            (e: unknown) => setMessage(errorMessage(e)),
+                          );
+                        }}
+                      >
+                        취소
+                      </button>
+                    </div>
+                  ) : null}
                   {job.status === "stopped" || job.status === "failed" ? (
                     <div className="row">
                       <input

@@ -83,7 +83,12 @@ export class QaWatchService {
       }
     }
     if (new Set(settings.apps.map((a) => a.id)).size !== settings.apps.length) throw new QaWatchError("같은 항목이 두 번 들어 있다");
-    this.write({ settings, lastCheckedAt: this.state.lastCheckedAt });
+    // 감시 항목에서 빠진 프로젝트 이름을 남긴다. 화면은 이 칸을 모르므로 저장된 값에서 이어 붙인다
+    const current = new Set(settings.apps.map((a) => a.project));
+    const saved = this.state.settings;
+    const previous = [...new Set([...(saved.previousProjects ?? []), ...(settings.previousProjects ?? []), ...saved.apps.map((a) => a.project)])].filter((name) => !current.has(name));
+    const next = previous.length > 0 ? { ...settings, previousProjects: previous } : settings;
+    this.write({ settings: next, lastCheckedAt: this.state.lastCheckedAt });
     return this.state;
   }
 

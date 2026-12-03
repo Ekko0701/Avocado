@@ -127,6 +127,18 @@ describe("QA 티켓 자동 처리 설정", () => {
     expect(next({ force: true })).toContain("켜져 있는 감시 항목이 없다");
   });
 
+  it("항목을 지우고 다시 만들어 프로젝트 이름이 바뀌어도 예전 이름을 남긴다", () => {
+    const { service, settings } = setup();
+    const base = settings().apps[0];
+    if (!base) throw new Error("fixture");
+    service.save(settings());
+    service.save(settings({ apps: [{ ...base, id: "새-항목", project: "새이름-QA" }] }));
+    expect(service.get().settings.previousProjects).toEqual(["앱-QA"]);
+    // 화면은 이 칸을 모르고 저장한다. 그래도 남는다
+    service.save(settings({ apps: [{ ...base, id: "새-항목", project: "새이름-QA" }] }));
+    expect(service.get().settings.previousProjects).toEqual(["앱-QA"]);
+  });
+
   it("없는 저장소 폴더나 뒤집힌 시간대는 저장하지 않는다", () => {
     const { service, settings } = setup();
     const base = settings().apps[0];

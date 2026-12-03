@@ -1,6 +1,6 @@
 import type { QaJob, QaWatchApp, QaWatchSettings } from "@qa/shared";
 import { describe, expect, it } from "vitest";
-import { QaWatchPoller, retryPrompt, wakePrompt } from "./qa-watch-poller";
+import { QaWatchPoller, isHandled, retryPrompt, wakePrompt } from "./qa-watch-poller";
 
 const app: QaWatchApp = { id: "a1", project: "앱-QA", tag: "자동수정", scope: "assigned_to_me", repoPath: "/repo", enabled: true };
 const settings: QaWatchSettings = { enabled: true, intervalMinutes: 1, days: [1], startHour: 9, endHour: 18, autoMr: true, autoComment: false, apps: [app, { ...app, id: "a2", enabled: false }] };
@@ -121,6 +121,50 @@ describe("다시 시도", () => {
     await expect(withJobs([{ ...stopped, ticket: "다른-QA/7" } as QaJob]).poller.retry("j1")).rejects.toThrow("감시 항목이 없다");
     await expect(withJobs([stopped], () => ({ reason: "자동 처리가 꺼져 있다." })).poller.retry("j1")).rejects.toThrow("꺼져 있다");
     await expect(withJobs([]).poller.retry("j1")).rejects.toThrow("찾지 못했다");
+  });
+});
+
+describe("이미 다룬 티켓", () => {
+  it("이슈 트래커의 프로젝트 이름이 바뀌어도 예전 이름의 작업이나 업무 ID 로 같은 티켓을 알아본다", () => {
+    const renamed = { ticket: "새이름-QA/22", postId: "4299" };
+    const oldJob = { ticket: "앱-QA/22", url: null } as unknown as QaJob;
+    const byPostId = { ticket: "다른-QA/1", url: "https://tracker.example.com/project/tasks/4299" } as unknown as QaJob;
+    expect(isHandled(renamed, ["앱-QA"], [oldJob])).toBe(true);
+    expect(isHandled(renamed, ["새이름-QA"], [byPostId])).toBe(true);
+    expect(isHandled(renamed, ["앱-QA"], [{ ticket: "앱-QA/23", url: null } as unknown as QaJob])).toBe(false);
+    // 설정에서 프로젝트를 새 이름으로 다시 고른 뒤에는 예전 이름이 previousProjects 로 넘어온다
+    expect(isHandled(renamed, ["새이름-QA", "앱-QA"], [oldJob])).toBe(true);
+  });
+});
+
+describe("취소", () => {
+  it("깨워 둔 실행을 끊고, 끊을 실행이 없으면 이유를 알린다", async () => {
+    let aborted = false;
+    let release: () => void = () => undefined;
+    const poller = new QaWatchPoller({
+      watch: { claim: () => ({ settings }) },
+      jobs: { list: () => [] },
+      dooray: { openTickets: () => Promise.resolve([{ ticket: "앱-QA/1", postId: "1" }]) },
+      wake: (_p, _a, _s, signal) =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+          signal.addEventListener("abort", () => {
+            aborted = true;
+            resolve();
+          });
+        }),
+      log: () => undefined,
+    });
+    expect(() => poller.cancel()).toThrow("없다");
+    const ticking = poller.tick();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(poller.runningTicket()).toBe("앱-QA/1");
+    expect(poller.cancel()).toBe("앱-QA/1");
+    await ticking;
+    expect(aborted).toBe(true);
+    expect(poller.runningTicket()).toBeNull();
+    release();
   });
 });
 

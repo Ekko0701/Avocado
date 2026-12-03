@@ -65,6 +65,8 @@ export interface HandlerDeps {
   importDoorayToken: () => boolean;
   /** 멈춘 QA 작업을 다시 시도한다. 할 수 없으면 이유를 던진다 */
   retryQaJob: (jobId: string, note?: string) => Promise<void>;
+  /** 깨워 둔 Claude Code 실행을 끊는다. 없으면 이유를 던진다 */
+  cancelQaJob: () => void;
   /** main 의 폴더 선택 창. 취소하면 null */
   pickFolder: () => Promise<string | null>;
 }
@@ -112,6 +114,10 @@ export function createHandlers(deps: HandlerDeps): IpcHandlers {
     "qajobs:list": () => deps.qaJobs.list(),
     "qajobs:retry": async (input) => {
       await deps.retryQaJob(input.jobId, input.note);
+      return null;
+    },
+    "qajobs:cancel": () => {
+      deps.cancelQaJob();
       return null;
     },
     "qawatch:get": () => deps.qaWatch.get(),
